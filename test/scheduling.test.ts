@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { MonitorService } from '../src/app/service.ts';
 import { exampleQuota } from '../src/scenarios.ts';
 import { defaultTaskConfig, timePolicy, validateEditable } from '../src/app/task-policy.ts';
@@ -77,6 +78,65 @@ test('发送不确定跨重启与到期保守占槽，不能编辑删除重建�
     f.desktop.views.get(first.targetThreadId)!.turns[0]!.status='completed';f.desktop.views.get(first.targetThreadId)!.thread.status.type='idle';f.desktop.uncertain=false;
     await f.service.tick(true);assert.equal(f.desktop.sent.length,2);assert.equal(f.service.db.slots(),1);
   }finally{await f.close();}
+});
+
+test('历史核对仅接受原会话中已匹配轮次的结束证据，并可归档且不再投递', async () => {
+  const f = await fixture();
+  const home = mkdtempSync(join(tmpdir(), 'resume-history-'));
+  const previousHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  try {
+    const task = await f.add(0);
+    await f.service.tick(true);
+    f.desktop.used = 0;
+    await f.service.tick(true);
+    await f.service.tick(true);
+    const turnId = 'own-' + task.targetThreadId;
+    assert.equal(f.service.db.tasks()[0]!.sentTurnId, turnId);
+    await f.service.command({ type: 'toggle', id: task.id, enabled: false });
+    const job = f.service.db.jobs()[0]!.job;
+    job.phase = 'send_uncertain';
+    f.service.db.journal(job.id).save(job);
+    f.desktop.hidden = true;
+    await f.restart();
+
+    const sessions = join(home, 'sessions');
+    mkdirSync(sessions);
+    const path = join(sessions, `rollout-test-${task.targetThreadId}.jsonl`);
+    const source = new DatabaseSync(join(home, 'state_5.sqlite'));
+    try {
+      source.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT)');
+      source.prepare('INSERT INTO threads VALUES (?,?)').run(task.targetThreadId, path);
+    } finally { source.close(); }
+    const writeRollout = (thread: string, endedTurn: string) => writeFileSync(path, [
+      { type: 'session_meta', payload: { id: thread } },
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: turnId } },
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: endedTurn } },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+
+    for (const [thread, endedTurn] of [[randomUUID(), turnId], [task.targetThreadId, randomUUID()]] as const) {
+      writeRollout(thread, endedTurn);
+      await f.service.command({ type: 'reconcile', id: task.id });
+      assert.equal(f.service.db.slots(), 1);
+      await assert.rejects(f.service.command({ type: 'remove', id: task.id }), /未落定/);
+    }
+    writeRollout(task.targetThreadId, turnId);
+    await f.service.command({ type: 'reconcile', id: task.id });
+    assert.equal(f.service.db.slots(), 0);
+    assert.equal(f.service.db.tasks()[0]!.reason, 'historical_delivery_ended');
+    const finished = f.service.db.events().filter(event => event.type === 'delivery_turn_finished');
+    assert.equal(finished.length, 1);
+    assert.equal(finished[0]!.details.source, 'local_history');
+    await f.service.command({ type: 'remove', id: task.id });
+    assert.equal(f.service.db.tasks().length, 0);
+    assert.equal(f.service.db.db.prepare('SELECT reason FROM archives WHERE id=?').get(task.id)?.reason, 'user_removed');
+    assert.deepEqual(f.desktop.sent, [task.targetThreadId]);
+  } finally {
+    if (previousHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
+    await f.close();
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('派发前过期或暂停回滚槽位与次数，时段外无发送意图，休眠补查后重新读额度',async()=>{

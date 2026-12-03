@@ -169,10 +169,11 @@ export class ResumeEngine {
     this.observe(view, 'verify');
     if (view.thread.id !== job.targetThreadId) { this.stop('thread_identity_changed'); return; }
     if (!this.acceptGoal(view)) return;
-    // 同时校验输入投递标记，防止把人工启动的另一轮误当作自动续跑成功。
-    const own = view.turns.find((turn) => !job.baselineTurnIds.includes(turn.id) && deliveryHasMarker(turn, job.marker));
+    // 首次以投递标记确认身份，之后可用已确认的轮次 ID 核对。
+    const own = view.turns.find((turn) => !job.baselineTurnIds.includes(turn.id)
+      && (turn.id === job.sentTurnId || deliveryHasMarker(turn, job.marker)));
     if (!own) {
-      if (job.sentAt && this.clock.now() - job.sentAt > 180000) {
+      if (!job.sentTurnId && job.sentAt && this.clock.now() - job.sentAt > 180000) {
         job.phase = 'send_uncertain'; job.reason = 'receipt_not_found_no_automatic_resend';
         this.persist(); this.journal.event('send_uncertain', { reason: job.reason });
       }

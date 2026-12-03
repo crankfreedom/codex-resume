@@ -9,6 +9,7 @@ import type { Command, Snapshot, DataQuery, DataResult, EventFilter } from '../s
 import { exportEventRange } from '../src/app/export.ts';
 import { validateFilter } from '../src/app/events.ts';
 import { initialResetCards } from '../src/app/reset-cards.ts';
+import { createSoftwareUpdater } from './software-update.ts';
 import logoPath from '../resources/icons/logo.png?asset';
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -22,6 +23,7 @@ let tray: Tray | null = null;
 let worker: UtilityProcess | null = null;
 let quitting = false;
 let stopRequested = false;
+let installingUpdate = false;
 let restartCount = 0;
 let snapshot: Snapshot = {
   connection: { state: 'connecting', message: '监控进程启动中', checkedAt: null }, quota: null, nextQuotaCheckAt: null,
@@ -34,8 +36,36 @@ const sourceIcon = nativeImage.createFromBuffer(readFileSync(logoPath));
 if (sourceIcon.isEmpty()) throw new Error('应用图标资源无法读取，请重新构建或安装应用');
 const icon = sourceIcon.resize({ width: 256, height: 256, quality: 'best' });
 const trayIcon = sourceIcon.resize({ width: 32, height: 32, quality: 'best' });
+const softwareUpdater = createSoftwareUpdater(appVersion, status => {
+  if (window && !window.isDestroyed()) window.webContents.send('resume:software-update', status);
+}, async () => {
+  if (!window || quitting) return false;
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'question', title: '安装更新', message: '现在重启并安装更新？',
+    detail: 'Codex Resume 会等待监控进程安全退出，再启动安装程序。',
+    buttons: ['稍后', '重启并安装'], defaultId: 0, cancelId: 0, noLink: true,
+  });
+  if (response !== 1 || quitting) return false;
+  const monitor = worker;
+  if (!monitor) throw new Error('监控进程尚未就绪，请稍后重试安装。');
+  installingUpdate = true;
+  quitting = true;
+  const exitCode = await new Promise<number>(resolve => {
+    monitor.once('exit', resolve);
+    monitor.postMessage({ type: 'stop' });
+  });
+  if (exitCode !== 0) throw new Error('监控进程未能安全退出，请稍后重试安装。');
+  return true;
+}, () => {
+  if (!installingUpdate) return;
+  installingUpdate = false;
+  quitting = false;
+  startWorker();
+  showWindow();
+});
 function broadcast() { if (window && !window.isDestroyed()) window.webContents.send('resume:update', snapshot); }
 function showWindow() {
+  if (quitting) return;
   if (window) { window.show(); window.focus(); return; }
   window = new BrowserWindow({
     width: 1240, height: 850, minWidth: 1000, minHeight: 700, title: 'Codex Resume',
@@ -73,7 +103,7 @@ function notify(next: Snapshot) {
   }
 }
 function startWorker() {
-  if (quitting) return;
+  if (quitting || worker) return;
   snapshot.runtime = { state: 'starting', heartbeatAt: null }; broadcast();
   worker = utilityProcess.fork(join(directory, 'worker.js'), [], {
     serviceName: 'Codex Resume Monitor', stdio: 'pipe',
@@ -102,7 +132,7 @@ function startWorker() {
   });
 }
 function command(value: Command) {
-  if (!worker) return Promise.reject(new Error('监控进程尚未就绪'));
+  if (!worker || quitting) return Promise.reject(new Error('监控进程尚未就绪'));
   const id = randomUUID();
   return new Promise<Snapshot>((resolve, reject) => {
     const timer = setTimeout(() => { requests.delete(id); reject(new Error('操作超时，请查看任务状态；发送操作不会自动重试。')); }, 90000);
@@ -110,14 +140,14 @@ function command(value: Command) {
   });
 }
 function query(value:DataQuery):Promise<DataResult> {
-  if (!worker) return Promise.reject(new Error('监控进程未就绪'));
+  if (!worker || quitting) return Promise.reject(new Error('监控进程未就绪'));
   const id=randomUUID();
   return new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>{requests.delete(id);reject(new Error('查询超时'));},30000);
     requests.set(id,{resolve:value=>resolve(value as DataResult),reject,timer}); worker!.postMessage({id,query:value});
   });
 }
-function requestQuit() { quitting = true; app.quit(); }
+function requestQuit() { if (!installingUpdate) { quitting = true; app.quit(); } }
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', showWindow);
@@ -128,6 +158,7 @@ else {
     quitting = true;
     if (worker) {
       event.preventDefault();
+      if (installingUpdate) return;
       if (!stopRequested) {
         stopRequested = true; worker.postMessage({ type: 'stop' });
         // 超时退出仍保留数据库中的发送意图，下次启动只对账。
@@ -152,6 +183,10 @@ else {
       if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('来源无效');
     };
     ipcMain.handle('resume:snapshot', event => { trusted(event); return snapshot; });
+    ipcMain.handle('resume:software-update-status', event => { trusted(event); return softwareUpdater.status(); });
+    ipcMain.handle('resume:software-update-check', event => { trusted(event); return softwareUpdater.check(); });
+    ipcMain.handle('resume:software-update-download', event => { trusted(event); return softwareUpdater.download(); });
+    ipcMain.handle('resume:software-update-install', event => { trusted(event); return softwareUpdater.install(); });
     ipcMain.handle('resume:command', (event, value: Command) => {
       trusted(event);
       if (!value || !['refresh', 'refreshStatus', 'selfCheck', 'templateSave', 'templateDelete', 'edit', 'reorder', 'refreshData', 'resetCardsRefresh', 'resetSchedule', 'resetCancel', 'resetReconcile', 'add', 'toggle', 'remove', 'reconcile', 'settings'].includes(value.type)) throw new Error('操作无效');

@@ -12,6 +12,10 @@ import type { TaskConfig, EditableConfig, PromptTemplate } from './contracts.ts'
 import { eventPage } from './events.ts';
 import type { ArchiveRecord, DataQuery, DataResult, EventRow, ManagedTask, Settings } from './contracts.ts';
 import type { ResetAppointment, ResetAppointmentStatus, ResetConsumeOutcome } from './reset-cards.ts';
+import type { DeliveryEnd } from './delivery-history.ts';
+
+const deliveryPhases = ['sending', 'verifying', 'send_uncertain'];
+const endedTurns = ['completed', 'failed', 'interrupted', 'cancelled'];
 
 export class AppDatabase {
   db: DatabaseSync;
@@ -256,20 +260,61 @@ export class AppDatabase {
     })).sort((a,b)=>{const x=this.config(a.job.id),y=this.config(b.job.id);return x.priority-y.priority || x.queueOrder-y.queueOrder || a.job.id.localeCompare(b.job.id);});
   }
   slots() {return Number(this.db.prepare("SELECT count(*) AS n FROM attempts WHERE slot='held'").get()!.n);}
+  private releaseDelivery(taskId: string, marker: string, turnId: string, status: string, source: 'desktop' | 'local_history') {
+    const attempt = this.db.prepare("SELECT created FROM attempts WHERE task_id=? AND marker=? AND slot='held'").get(taskId, marker);
+    if (!attempt) return false;
+    this.db.prepare("UPDATE attempts SET slot='released',turn_id=? WHERE task_id=? AND marker=?").run(turnId, taskId, marker);
+    this.event(taskId, 'delivery_turn_finished', { marker, turnId, status, source, elapsedMs: Math.max(0, Date.now()-Number(attempt.created)) });
+    return true;
+  }
   settleSlots(taskId:string,view:ThreadView) {
     const task=this.db.prepare('SELECT target FROM tasks WHERE id=?').get(taskId);
     if (!task || task.target!==view.thread.id) return;
     for (const attempt of this.db.prepare("SELECT * FROM attempts WHERE task_id=? AND slot='held'").all(taskId)) {
-      const own=view.turns.find(t=>deliveryHasMarker(t,String(attempt.marker)));
-      if (own && ['completed','failed','interrupted','cancelled'].includes(own.status)) {
+      const own = view.turns.find(t => attempt.turn_id ? t.id === attempt.turn_id : deliveryHasMarker(t, String(attempt.marker)));
+      if (own && endedTurns.includes(own.status)) {
         this.db.exec('BEGIN IMMEDIATE');
         try {
-          this.db.prepare("UPDATE attempts SET slot='released',turn_id=? WHERE marker=?").run(own.id,attempt.marker!);
-          this.event(taskId,'delivery_turn_finished',{marker:String(attempt.marker),turnId:own.id,status:own.status,elapsedMs:Math.max(0,Date.now()-Number(attempt.created))});
+          this.releaseDelivery(taskId, String(attempt.marker), own.id, own.status, 'desktop');
           this.db.exec('COMMIT');
         }catch(error){this.db.exec('ROLLBACK');throw error;}
       }
     }
+  }
+  private knownDeliveries(job: Job) {
+    return this.db.prepare("SELECT marker,turn_id FROM attempts WHERE task_id=? AND turn_id IS NOT NULL AND (slot='held' OR marker=?)")
+      .all(job.id, deliveryPhases.includes(job.phase) ? job.marker : '')
+      .flatMap(row => typeof row.turn_id === 'string' && row.turn_id ? [{marker: String(row.marker), turnId: row.turn_id}] : []);
+  }
+  deliveryTurnIds(job: Job) { return this.knownDeliveries(job).map(attempt => attempt.turnId); }
+  settleHistoricalDeliveries(taskId: string, threadId: string, finished: ReadonlyMap<string, DeliveryEnd>) {
+    if (!finished.size) return false;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = this.db.prepare('SELECT job,enabled FROM tasks WHERE id=? AND target=?').get(taskId, threadId);
+      let settled = false;
+      if (row) {
+        const job = JSON.parse(String(row.job)) as Job;
+        for (const attempt of this.knownDeliveries(job)) {
+          const status = finished.get(attempt.turnId);
+          if (!status) continue;
+          settled = this.releaseDelivery(taskId, attempt.marker, attempt.turnId, status, 'local_history') || settled;
+          if (attempt.marker !== job.marker || !deliveryPhases.includes(job.phase)) continue;
+          job.phase = 'suspended';
+          job.reason = 'historical_delivery_ended';
+          job.sentTurnId = attempt.turnId;
+          this.db.prepare('UPDATE tasks SET job=?,enabled=0,updated=?,last_error=NULL WHERE id=?')
+            .run(JSON.stringify(job), Date.now(), taskId);
+          this.db.prepare('UPDATE attempts SET phase=? WHERE task_id=? AND marker=?')
+            .run(status, taskId, attempt.marker);
+          this.event(taskId, 'suspended', { reason: job.reason });
+          if (row.enabled) this.event(taskId, 'monitoring_paused');
+          settled = true;
+        }
+      }
+      this.db.exec('COMMIT');
+      return settled;
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
   reorder(id:string,direction:'up'|'down') {
     if (!['up','down'].includes(direction)) throw new Error('排序方向无效');
@@ -303,7 +348,7 @@ export class AppDatabase {
           }
           this.db.prepare('UPDATE tasks SET job=?,updated=? WHERE id=?').run(JSON.stringify(job), Date.now(), id);
           if (job.phase === 'sending' || this.db.prepare('SELECT marker FROM attempts WHERE marker=?').get(job.marker)) this.db.prepare(`INSERT INTO attempts(marker,task_id,created,phase,turn_id) VALUES(?,?,?,?,?)
-            ON CONFLICT(marker) DO UPDATE SET phase=excluded.phase,turn_id=excluded.turn_id`)
+            ON CONFLICT(marker) DO UPDATE SET phase=excluded.phase,turn_id=coalesce(attempts.turn_id,excluded.turn_id)`)
             .run(job.marker, id, Date.now(), job.sentTurnId && job.evidence.sameThreadReply ? 'completed' : job.phase, job.sentTurnId ?? null);
           if(job.cancelledBeforeDispatchMarker) this.db.prepare("UPDATE attempts SET slot='released' WHERE marker=? AND task_id=?").run(job.cancelledBeforeDispatchMarker,id);
           this.db.exec('COMMIT');

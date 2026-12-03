@@ -67,7 +67,20 @@ export type Command =
   | { type: 'reconcile'; id: string }
   | { type: 'remove'; id: string }
   | { type: 'settings'; value: Settings };
+export interface SoftwareUpdateStatus {
+  state: 'disabled' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'downloaded' | 'installing';
+  currentVersion: string;
+  availableVersion?: string;
+  percent?: number;
+  error?: string;
+}
+
 export interface Bridge {
+  softwareUpdateStatus(): Promise<SoftwareUpdateStatus>;
+  softwareUpdateCheck(): Promise<void>;
+  softwareUpdateDownload(): Promise<void>;
+  softwareUpdateInstall(): Promise<void>;
+  onSoftwareUpdate(callback: (status: SoftwareUpdateStatus) => void): () => void;
   snapshot(): Promise<Snapshot>;
   command(command: Command): Promise<Snapshot>;
   onSnapshot(callback: (snapshot: Snapshot) => void): () => void;

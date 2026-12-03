@@ -24,6 +24,9 @@ beforeEach(() => {
   setActivePinia(createPinia());
   bridge = { snapshot: async () => snapshot(), command: async () => snapshot(), query: async () => ({}),
     onSnapshot: callback => { publish = callback; return () => {}; },
+    softwareUpdateStatus: async () => ({ state: 'disabled', currentVersion: '0.0.0' }),
+    softwareUpdateCheck: async () => {}, softwareUpdateDownload: async () => {}, softwareUpdateInstall: async () => {},
+    onSoftwareUpdate: () => () => {},
     exportEvents: async () => null, openDataDirectory: async () => {}, quit: async () => {} };
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { resume: bridge } });
   Object.defineProperty(globalThis, 'document', { configurable: true,

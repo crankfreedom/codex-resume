@@ -31,6 +31,7 @@ ipcMain.handle('resume:command', (_, command) => {
 });
 ipcMain.handle('resume:export', () => null);
 ipcMain.handle('resume:directory', () => {});
+ipcMain.handle('resume:software-update-status', () => ({ state: 'disabled', currentVersion: '0.0.0' }));
 ipcMain.handle('resume:quit', () => app.quit());
 app.whenReady().then(() => {
   fixture.window = new BrowserWindow({ width: 1240, height: 850, show: false,

@@ -12,6 +12,15 @@ const bridge: Bridge = {
   query: query => ipcRenderer.invoke('resume:query', query),
   exportEvents: filter => ipcRenderer.invoke('resume:export', filter),
   openDataDirectory: () => ipcRenderer.invoke('resume:directory'),
+  softwareUpdateStatus: () => ipcRenderer.invoke('resume:software-update-status'),
+  softwareUpdateCheck: () => ipcRenderer.invoke('resume:software-update-check'),
+  softwareUpdateDownload: () => ipcRenderer.invoke('resume:software-update-download'),
+  softwareUpdateInstall: () => ipcRenderer.invoke('resume:software-update-install'),
+  onSoftwareUpdate(callback) {
+    const listener = (_: unknown, value: Parameters<typeof callback>[0]) => callback(value);
+    ipcRenderer.on('resume:software-update', listener);
+    return () => ipcRenderer.removeListener('resume:software-update', listener);
+  },
   quit: () => ipcRenderer.invoke('resume:quit'),
 };
 contextBridge.exposeInMainWorld('resume', bridge);

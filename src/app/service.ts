@@ -18,6 +18,7 @@ import { AppServerResetClient } from './app-server.ts';
 import { initialResetCards, publicResetCards, resetCardsSnapshot, resetExecutionGraceMs } from './reset-cards.ts';
 import type { ResetCardsSnapshot, ResetConsumeOutcome, ResetCreditPort, ResetRateLimits } from './reset-cards.ts';
 import { zonedDateTimeToEpoch } from './reset-time.ts';
+import { readDeliveryHistory } from './delivery-history.ts';
 
 type Connection = DesktopPort & {
   call<T>(name: string, args: Record<string, unknown>): Promise<T>;
@@ -559,7 +560,23 @@ export class MonitorService {
       if (this.busy) throw new Error('正在检查任务，请稍后核对');
       if (!['sending', 'send_uncertain','verifying'].includes(entry.job.phase) && !this.db.unresolved(command.id)) throw new Error('当前任务无需核对发送');
       this.busy = true;
-      try {await this.readTask(entry.job.targetThreadId); if(entry.job.phase==='verifying') await this.engine(entry.job).verify();else await this.engine(entry.job).reconcile(); this.finish(entry.job); } finally { this.busy = false; }
+      try {
+        const { job } = entry;
+        const turnIds = this.db.deliveryTurnIds(job);
+        const recent = await this.readTask(job.targetThreadId).then(view => ({ view }), error => ({ error }));
+        const missing = turnIds.filter(id => !('view' in recent && recent.view.turns.some(turn => turn.id === id)));
+        if (missing.length) {
+          const finished = await readDeliveryHistory(job.targetThreadId, missing);
+          if (this.db.settleHistoricalDeliveries(job.id, job.targetThreadId, finished)) {
+            if (!this.db.enabled(job.id) && !this.db.unresolved(job.id)) this.release(job.id);
+            return;
+          }
+        }
+        if ('error' in recent) throw recent.error;
+        if (job.phase === 'verifying') await this.engine(job).verify();
+        else await this.engine(job).reconcile();
+        this.finish(job);
+      } finally { this.busy = false; }
     } else throw new Error('不支持的操作');
   }
   requestStop() { this.stopping = true; }
