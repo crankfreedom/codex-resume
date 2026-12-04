@@ -119,6 +119,9 @@ try {
   await window.getByRole('button', { name: '⚙ 应用设置' }).click();
   assert.deepEqual(await window.locator('main > .card').evaluateAll(cards => cards.map(card => card.querySelector('h2')?.textContent?.trim())),
     ['额度恢复检查', '监控与桌面', '字号与页面外观', '本机数据']);
+  await window.getByRole('button', { name: '↑ 应用更新', exact: true }).click();
+  await expect(window.getByText('在线更新仅在 Windows 安装包中可用。')).toBeVisible();
+  await window.getByRole('button', { name: '⚙ 应用设置' }).click();
   const localData = window.locator('.data-card');
   const preview = localData.getByLabel('最近事件数据');
   await expect(preview).toContainText('测试夹具：跨额度窗口长任务');

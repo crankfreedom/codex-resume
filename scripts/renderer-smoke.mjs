@@ -29,6 +29,24 @@ try {
   const finish = (kind, value, error) => instance.evaluate((_, args) => globalThis.rendererFixture.finish(...args), [kind, value, error]);
   const publish = value => instance.evaluate((_, value) => globalThis.rendererFixture.publish(value), value);
   const pending = kind => expect.poll(() => instance.evaluate((_, kind) => globalThis.rendererFixture.pending.filter(row => row.kind === kind).length, kind)).toBe(1);
+  const publishSoftwareUpdate = value => instance.evaluate((_, value) => globalThis.rendererFixture.publishSoftwareUpdate(value), value);
+
+  // 后台发现新版时，顶部提示须先于旧的首屏状态返回，还能直接打开独立页面。
+  await pending('software-update-status');
+  const updateBanner = page.locator('main > .software-update-banner');
+  await expect(updateBanner).toBeHidden();
+  await publishSoftwareUpdate({ state: 'available', currentVersion: '0.2.6', availableVersion: '0.2.7' });
+  await expect(updateBanner).toContainText('有新版本可用 · v0.2.7');
+  await finish('software-update-status');
+  await updateBanner.getByRole('button', { name: '查看更新' }).click();
+  await expect(page.getByRole('heading', { name: '应用更新', level: 1 })).toBeVisible();
+  const updatePanel = page.getByRole('region', { name: '应用更新状态' });
+  await expect(updatePanel.getByRole('button', { name: '下载更新' })).toBeVisible();
+  await nav('◫ 运行总览').click();
+  await publishSoftwareUpdate({ state: 'downloaded', currentVersion: '0.2.6', availableVersion: '0.2.7' });
+  await expect(updateBanner).toContainText('已下载更新 · v0.2.7');
+  await publishSoftwareUpdate({ state: 'current', currentVersion: '0.2.6' });
+  await expect(updateBanner).toBeHidden();
   await expect(region('5 小时额度')).toHaveAttribute('aria-busy', 'true');
   await expect(region('托管中的会话').getByText('把等待的时间交给这里')).toBeHidden();
   await expect(page.getByText('自动续跑如何工作', { exact: true })).toBeVisible();

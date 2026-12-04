@@ -202,6 +202,6 @@ else {
       return `${result.filePath}（${count} 条）`;
     });
     ipcMain.handle('resume:quit', event => { trusted(event); setTimeout(requestQuit, 0); });
-    showWindow(); startWorker();
+    showWindow(); startWorker(); softwareUpdater.checkOnStartup();
   });
 }

@@ -123,11 +123,26 @@ Windows 使用 `build.win.icon` 指向同一 PNG，electron-builder 自动生成
 
 阅读和搜索本身不调用操作命令；已有后台托管仍继续。顶部“立即检查”会推进完整检查，条件满足时可能触发已授权任务的续跑；界面约两秒更新快照不代表两秒查询一次额度。详细内容维护在 `renderer/src/manual.ts`，通过 `ManualPage.vue` 展示，随安装包提供。
 
-更新后需从托盘明确退出旧进程再启动新版，旧进程不会自动出现新功能。为了保留正在运行的旧版，此前 0.2.4 包输出在 `release/0.2.4/`；可用下面的构建后命令生成同类独立目录：
+### Windows 在线更新
+
+Windows 安装版启动后检查一次新版本，运行期间不再自动轮询，需要时可在“应用更新”页面手动检查。发现新版后，主界面顶部显示版本和“查看更新”入口，侧栏也可打开独立的“应用更新”页面。用户手动下载，再确认“重启并安装”。确认后应用等待监控进程安全退出，再启动 NSIS 安装程序。0.2.6 之前的旧版首次升级需先从托盘退出，再运行新版安装包覆盖安装。
+
+更新源为 `https://codex-resume.webrouter.ccwu.cc/`，对应 Cloudflare R2 的 `codex-resume-updates` 桶。当前采用未签名的 Windows 安装包，更新器根据 `latest.yml` 中的 SHA-512 校验下载内容。该校验依赖更新源的完整性，Windows 仍可能显示 SmartScreen 提示。
+
+在 `codex-resume` 项目目录中运行：
 
 ```powershell
-pnpm exec electron-builder --win nsis --x64 --config.directories.output=release/0.2.4
+npm run pack
+npm run publish
+npm run publish -- --dry-run
 ```
+
+- `npm run pack` 将当前版本打成 `release/Codex-Resume-<版本>-Setup.exe`。`dist` 沿用同一打包流程。
+- `npm run publish` 从本地和线上较高的版本开始递增补丁号，跳过 R2 已有文件的版本，在 `release/<新版本>/` 构建。脚本校验清单、安装包大小和 SHA-512，先上传安装包和差分索引并核对远端大小，再更新 `latest.yml`。线上清单核对成功后写回 `package.json` 版本号。
+- 新清单确认后，脚本清理上一个线上版本和已记录的旧版本文件。清理失败会记录在 `release/.r2-cleanup.json` 并在下次发布时重试。客户端找不到旧差分索引时会下载完整安装包。
+- `npm run publish -- --dry-run` 查询线上版本并构建新包，便于在发布前验证。正式发布需要已登录且有该桶写入权限的 Wrangler。
+
+隔离验收可运行 `node scripts/update-smoke.mjs <旧版目录包exe> <线上新版版本>`。测试启动带更新功能的较低版本目录包，实际下载线上安装包，以临时数据库验证取消和确认后的监控退出。
 
 ### 进程与数据
 
@@ -158,13 +173,12 @@ pnpm exec electron-builder --win nsis --x64 --config.directories.output=release/
 ```powershell
 pnpm --dir codex-resume test:workflow
 pnpm --dir codex-resume test:desktop
-pnpm --dir codex-resume pack
-pnpm --dir codex-resume dist
+npm --prefix codex-resume run pack
 ```
 
 `test:workflow` 使用隔离的假命名管道和数据库，经真实界面验证确认托管、等待、暂停、恢复、单次发送及回执，不调用真实账号。`test:desktop` 要求当前 Codex 可连接，验证真实只读接入、界面、SQLite、监控进程崩溃重启和托盘，不创建托管、不发送。**两种桌面测试须顺序运行**，避免假管道影响唯一发现。
 
-`pack` 默认输出 `release/win-unpacked/Codex Resume.exe`，无需系统 Node.js，须保留整个目录；`dist` 默认在 `release/` 生成 NSIS 安装包。0.2.4 本次使用上述独立输出目录，未覆盖运行中的旧版，仅生成目录包，未生成 NSIS 安装包。首版未配置代码签名或自动更新。桌面冒烟截图与报告自 0.2.1 起按版本保存在 `var/desktop-smoke/<版本>/`；历史 fixture 报告仍在父目录。实际验证边界见 [VALIDATION.md](VALIDATION.md)。
+打包还会保留 `release/win-unpacked/Codex Resume.exe` 及运行资源，可整目录用于桌面冒烟。桌面冒烟截图与报告自 0.2.1 起按版本保存在 `var/desktop-smoke/<版本>/`。实际验证边界见 [VALIDATION.md](VALIDATION.md)。
 
 Electron 首次启动会下载运行时，可提前运行 `pnpm --dir codex-resume install:electron`。启动脚本移除终端继承的 `ELECTRON_RUN_AS_NODE`，确保打开 GUI。
 

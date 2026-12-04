@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { ref } from 'vue';
 import type { SoftwareUpdateStatus } from '../../src/app/contracts.ts';
 
-const status = ref<SoftwareUpdateStatus>();
+defineProps<{ status?: SoftwareUpdateStatus; statusError: string }>();
+const emit = defineEmits<{ retry: [] }>();
 const connectionError = ref('');
-let unsubscribe: (() => void) | undefined;
 const messages: Record<SoftwareUpdateStatus['state'], string> = {
   disabled: '在线更新仅在 Windows 安装包中可用。',
   idle: '检查是否有新版本可用。',
@@ -16,30 +16,19 @@ const messages: Record<SoftwareUpdateStatus['state'], string> = {
   installing: '正在准备安装更新…',
 };
 
-async function connect() {
-  connectionError.value = '';
-  try { status.value = await window.resume.softwareUpdateStatus(); }
-  catch { connectionError.value = '无法读取更新状态，请重试。'; }
-}
-
 async function run(action: 'softwareUpdateCheck' | 'softwareUpdateDownload' | 'softwareUpdateInstall') {
   connectionError.value = '';
   try { await window.resume[action](); }
   catch { connectionError.value = '无法执行更新操作，请重试。'; }
 }
 
-onMounted(() => {
-  unsubscribe = window.resume.onSoftwareUpdate(value => { status.value = value; });
-  void connect();
-});
-onUnmounted(() => unsubscribe?.());
 </script>
 
 <template>
-  <section class="card settings-card">
-    <h2>应用更新</h2>
+  <section class="card settings-card" aria-label="应用更新状态">
     <template v-if="status">
       <p>当前版本 {{ status.currentVersion }}<template v-if="status.availableVersion"> · 可用版本 {{ status.availableVersion }}</template></p>
+      <p v-if="status.state !== 'disabled'" class="muted">安装版启动后检查一次更新，之后可手动检查。</p>
       <p role="status">{{ messages[status.state] }}</p>
       <el-progress v-if="status.state === 'downloading'" :percentage="status.percent ?? 0" />
       <el-button v-if="['idle', 'current', 'checking'].includes(status.state)"
@@ -49,7 +38,8 @@ onUnmounted(() => unsubscribe?.());
         :loading="status.state === 'installing'" @click="run('softwareUpdateInstall')">重启并安装</el-button>
       <p v-if="status.error" role="alert">{{ status.error }}</p>
     </template>
-    <p v-if="connectionError" role="alert">{{ connectionError }}</p>
-    <el-button v-if="!status && connectionError" @click="connect">重试</el-button>
+    <p v-else-if="!statusError" role="status">正在读取更新状态…</p>
+    <p v-if="statusError || connectionError" role="alert">{{ statusError || connectionError }}</p>
+    <el-button v-if="statusError" @click="emit('retry')">重试</el-button>
   </section>
 </template>

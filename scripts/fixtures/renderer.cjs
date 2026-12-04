@@ -5,9 +5,11 @@ const { resolve } = require('node:path');
 const initial = JSON.parse(readFileSync(process.env.CODEX_RESUME_RENDERER_FIXTURE, 'utf8'));
 app.setPath('userData', initial.userData);
 const fixture = globalThis.rendererFixture = {
-  snapshot: initial.snapshot, hold: new Set(['snapshot']), pending: [], calls: [],
+  snapshot: initial.snapshot, hold: new Set(['snapshot', 'software-update-status']), pending: [], calls: [],
+  softwareUpdate: { state: 'idle', currentVersion: '0.2.6' },
   data: { templates: [], resetAppointments: [], archives: [], events: [], timeline: [] },
   publish(value) { this.snapshot = value; this.window.webContents.send('resume:update', value); },
+  publishSoftwareUpdate(value) { this.softwareUpdate = value; this.window.webContents.send('resume:software-update', value); },
   finish(kind, value, error) {
     const index = this.pending.findIndex(item => item.kind === kind);
     if (index < 0) throw new Error('没有待完成的请求：' + kind);
@@ -31,7 +33,7 @@ ipcMain.handle('resume:command', (_, command) => {
 });
 ipcMain.handle('resume:export', () => null);
 ipcMain.handle('resume:directory', () => {});
-ipcMain.handle('resume:software-update-status', () => ({ state: 'disabled', currentVersion: '0.0.0' }));
+ipcMain.handle('resume:software-update-status', () => request('software-update-status', null, fixture.softwareUpdate));
 ipcMain.handle('resume:quit', () => app.quit());
 app.whenReady().then(() => {
   fixture.window = new BrowserWindow({ width: 1240, height: 850, show: false,

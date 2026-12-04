@@ -14,17 +14,19 @@ import { defaultTaskConfig } from '../../src/app/task-policy.ts';
 import HistoryPage from './HistoryPage.vue';
 import InspectionPanel from './InspectionPanel.vue';
 import LocalDataSettings from './LocalDataSettings.vue';
-import SoftwareUpdateSettings from './SoftwareUpdateSettings.vue';
+import SoftwareUpdatePage from './SoftwareUpdatePage.vue';
 import { version as appVersion } from '../../package.json';
 import { defaultSettings } from '../../src/app/contracts.ts';
 import { formatDataTime, readableEvent } from '../../src/app/event-data.ts';
 import logoUrl from '../../resources/icons/logo.png?url';
-import type { ManagedTask, Settings, ThreadSummary } from '../../src/app/contracts.ts';
+import type { ManagedTask, Settings, SoftwareUpdateStatus, ThreadSummary } from '../../src/app/contracts.ts';
 
 const store = useMonitor();
 const library = useLibrary();
 const localData = useLocalData();
 const page = ref('overview');
+const softwareUpdate = ref<SoftwareUpdateStatus>();
+const softwareUpdateError = ref('');
 const search = ref('');
 const now = ref(Date.now());
 const selected = ref<ThreadSummary | null>(null);
@@ -92,9 +94,10 @@ const headings: Record<string, [string, string]> = {
   templates: ['提示词模板', '保存本地模板，创建托管时复制并确认正文。'],
   history: ['历史归档与检索', '按任务检查生命周期、投递周期与历史事件。'],
   resetCards: ['重置卡', '查看真实卡片明细，为指定卡片预约一次明确的兑换。'],
+  updates: ['应用更新', '查看版本并选择何时下载和安装。'],
   guide: ['使用说明', '了解数据从哪里来、何时更新，以及每一次自动续跑的条件。'],
 };
-const navItems = [{ id: 'overview', icon: '◫', name: '运行总览' }, { id: 'tasks', icon: '▤', name: '托管任务' }, { id: 'resetCards', icon: '☰', name: '重置卡' }, { id: 'events', icon: '≡', name: '运行记录' }, {id:'history',icon:'◷',name:'历史归档'}, {id:'templates',icon:'✎',name:'提示词模板'}, { id: 'settings', icon: '⚙', name: '应用设置' }, { id: 'guide', icon: '?', name: '使用说明' }];
+const navItems = [{ id: 'overview', icon: '◫', name: '运行总览' }, { id: 'tasks', icon: '▤', name: '托管任务' }, { id: 'resetCards', icon: '☰', name: '重置卡' }, { id: 'events', icon: '≡', name: '运行记录' }, {id:'history',icon:'◷',name:'历史归档'}, {id:'templates',icon:'✎',name:'提示词模板'}, { id: 'settings', icon: '⚙', name: '应用设置' }, { id: 'updates', icon: '↑', name: '应用更新' }, { id: 'guide', icon: '?', name: '使用说明' }];
 watch([page, () => !!s.value && s.value.runtime.state !== 'starting'], async ([value, ready]) => {
   if (value === 'settings' && ready && s.value) settings.value = JSON.parse(JSON.stringify(s.value.settings));
   await nextTick(); window.scrollTo({ top: 0 });
@@ -102,8 +105,29 @@ watch([page, () => !!s.value && s.value.runtime.state !== 'starting'], async ([v
 watch(() => store.error, value => { if (value) ElMessage.error(value); });
 watch(() => localData.error, value => { if (value) ElMessage.error(value); });
 let timer: ReturnType<typeof setInterval>;
-onMounted(() => { void store.start(); timer = setInterval(() => { now.value = Date.now(); }, 1000); });
-onUnmounted(() => { clearInterval(timer); store.stop(); });
+let updateRevision = 0;
+let unsubscribeUpdate: (() => void) | undefined;
+async function loadSoftwareUpdate() {
+  const revision = ++updateRevision;
+  softwareUpdateError.value = '';
+  try {
+    const status = await window.resume.softwareUpdateStatus();
+    if (revision === updateRevision) softwareUpdate.value = status;
+  } catch {
+    if (revision === updateRevision) softwareUpdateError.value = '无法读取更新状态，请重试。';
+  }
+}
+onMounted(() => {
+  void store.start();
+  timer = setInterval(() => { now.value = Date.now(); }, 1000);
+  unsubscribeUpdate = window.resume.onSoftwareUpdate(status => {
+    updateRevision++;
+    softwareUpdate.value = status;
+    softwareUpdateError.value = '';
+  });
+  void loadSoftwareUpdate();
+});
+onUnmounted(() => { clearInterval(timer); store.stop(); unsubscribeUpdate?.(); });
 let templateSelection = 0;
 async function loadTemplates(applyDefault = false) {
   const threadId = selected.value?.id;
@@ -157,6 +181,10 @@ async function saveSettings() {
     </aside>
     <main>
       <header><div><div class="eyebrow">CODEX / {{ page === 'settings' ? 'PREFERENCES' : 'WORKSPACE' }}</div><h1>{{ headings[page]?.[0] }}</h1><p>{{ headings[page]?.[1] }}</p></div><div class="header-actions"><span class="connection-pill" :class="{ connected: s?.connection.state === 'connected' }"><i class="dot"></i>{{ store.initializing ? '数据加载中' : s?.connection.state === 'connected' ? 'Codex 已连接' : s?.connection.state === 'connecting' ? '连接中' : 'Codex 未连接' }}</span><el-button :loading="store.isPending('refresh')" @click="store.command({ type: 'refresh' })">立即检查</el-button><el-button :loading="store.isPending('refreshStatus')" @click="store.command({ type: 'refreshStatus' })">刷新状态（只读）</el-button></div></header>
+      <div v-if="softwareUpdate?.availableVersion" class="software-update-banner">
+        <strong role="status">{{ softwareUpdate.state === 'downloaded' ? '已下载更新' : '有新版本可用' }} · v{{ softwareUpdate.availableVersion }}</strong>
+        <el-button v-if="page !== 'updates'" type="primary" @click="page = 'updates'">查看更新</el-button>
+      </div>
       <div v-if="s?.connection.state === 'disconnected'" class="connection-alert"><span>连接等待</span>{{ s.connection.message }}<small>请保持 Codex 桌面 App 打开；应用会自动重连。</small></div>
       <div v-if="!heartbeat && s?.runtime.state === 'stopped'" class="connection-alert">{{ s.runtime.message }}。监控已停止，发送中的任务会等待核对。</div>
 
@@ -179,7 +207,8 @@ async function saveSettings() {
 
       <template v-if="page === 'events'"><div class="section-heading"><h2>最近事件 <span>{{ s?.events.length ?? 0 }}</span></h2><el-button :loading="localData.exporting" @click="exportEvents">导出 JSONL</el-button></div><section class="card event-list"><DataRegion :loading="store.loading.events" :error="store.snapshotError" label="最近事件" @retry="store.start()"><div v-if="!s?.events.length" class="small-empty">暂无运行记录</div><div v-for="event in s?.events" :key="event.id" class="event-row"><span class="event-dot" :class="event.type"></span><div><h3>{{ eventLabels[event.type] ?? event.type }}<code>#{{ event.id }}</code></h3><p>{{ event.taskName ?? (event.taskId ? tasks.find(t => t.id === event.taskId)?.title ?? event.taskId.slice(0, 8) : '应用') }}<span v-if="event.details.reason"> · {{ reason(String(event.details.reason)) }}</span></p><p v-if="event.type === 'quota_checked' && Number(event.details.checkCount) > 1" class="muted">合并 {{ event.details.checkCount }} 次相同检查 · 最近检查 {{ time(Number(event.details.lastCheckedAt)) }}</p><details><summary>查看详情</summary><pre>{{ JSON.stringify(readableEvent(event).details, null, 2) }}</pre></details></div><time>{{ time(event.time) }}</time></div></DataRegion></section><p class="footnote">显示最近 150 条事件；相同额度快照按十分钟分段合并，保留次数及起止时间，额度变化立即记录。事件和发送记录保存在本机 SQLite 数据库中。</p></template>
 
-      <template v-if="page === 'settings'"><section class="card settings-card"><DataRegion :loading="store.loading.settings" :error="store.snapshotError" label="额度检查配置" @retry="store.start()"><QuotaCheckSettings v-model="settings.quotaCheck" :next-check-at="s?.nextQuotaCheckAt ?? null" /></DataRegion></section><section class="card settings-card"><DataRegion :loading="store.loading.settings" :error="store.snapshotError" label="监控与桌面配置" @retry="store.start()"><h2>监控与桌面</h2><div class="setting-row"><div><strong>投递队列并发限制</strong><p>仅计算由本助手提交且尚未结束的续跑轮次；暂停或到期不会撤回消息或提前释放槽位。</p></div><el-switch v-model="settings.queue.enabled"/><el-input-number v-model="settings.queue.limit" :min="1" :max="20"/></div><div class="setting-row"><div><strong>任务检查间隔</strong><p>刷新会话列表并检查托管状态；额度查询使用上方独立策略。</p></div><el-input-number v-model="settings.pollSeconds" :min="10" :max="300" :step="5" /><span>秒</span></div><div class="setting-row"><div><strong>桌面通知</strong><p>额度停止、续跑提交、完成或需要处理时通知。</p></div><el-switch v-model="settings.notifications" /></div><div class="setting-row"><div><strong>关闭窗口后保留托盘</strong><p>从托盘选择“退出并停止监控”才会结束进程。</p></div><el-switch v-model="settings.closeToTray" /></div><h2 class="advanced-title">连接参数 <small>通常无需填写</small></h2><el-form label-position="top"><el-form-item label="调用会话 ID"><el-input v-model="settings.callerThreadId" placeholder="留空：从本机 Codex 会话索引自动发现" /></el-form-item><el-form-item label="桌面工具管道"><el-input v-model="settings.pipe" placeholder="留空：自动发现唯一的 Codex 桌面管道" /></el-form-item></el-form><p class="muted">连接依赖当前 Codex 桌面版本的内部工具桥接；升级后若不兼容，应用会停止发送并显示错误。</p><el-button type="primary" :loading="store.isPending('settings')" @click="saveSettings">保存设置</el-button></DataRegion></section><section v-if="store.loading.settings || store.snapshotError" class="card settings-card"><DataRegion :loading="store.loading.settings" :error="store.snapshotError" label="外观设置" @retry="store.start()" /></section><AppearanceSettings v-else /><SoftwareUpdateSettings /><LocalDataSettings /></template>
+      <template v-if="page === 'settings'"><section class="card settings-card"><DataRegion :loading="store.loading.settings" :error="store.snapshotError" label="额度检查配置" @retry="store.start()"><QuotaCheckSettings v-model="settings.quotaCheck" :next-check-at="s?.nextQuotaCheckAt ?? null" /></DataRegion></section><section class="card settings-card"><DataRegion :loading="store.loading.settings" :error="store.snapshotError" label="监控与桌面配置" @retry="store.start()"><h2>监控与桌面</h2><div class="setting-row"><div><strong>投递队列并发限制</strong><p>仅计算由本助手提交且尚未结束的续跑轮次；暂停或到期不会撤回消息或提前释放槽位。</p></div><el-switch v-model="settings.queue.enabled"/><el-input-number v-model="settings.queue.limit" :min="1" :max="20"/></div><div class="setting-row"><div><strong>任务检查间隔</strong><p>刷新会话列表并检查托管状态；额度查询使用上方独立策略。</p></div><el-input-number v-model="settings.pollSeconds" :min="10" :max="300" :step="5" /><span>秒</span></div><div class="setting-row"><div><strong>桌面通知</strong><p>额度停止、续跑提交、完成或需要处理时通知。</p></div><el-switch v-model="settings.notifications" /></div><div class="setting-row"><div><strong>关闭窗口后保留托盘</strong><p>从托盘选择“退出并停止监控”才会结束进程。</p></div><el-switch v-model="settings.closeToTray" /></div><h2 class="advanced-title">连接参数 <small>通常无需填写</small></h2><el-form label-position="top"><el-form-item label="调用会话 ID"><el-input v-model="settings.callerThreadId" placeholder="留空：从本机 Codex 会话索引自动发现" /></el-form-item><el-form-item label="桌面工具管道"><el-input v-model="settings.pipe" placeholder="留空：自动发现唯一的 Codex 桌面管道" /></el-form-item></el-form><p class="muted">连接依赖当前 Codex 桌面版本的内部工具桥接；升级后若不兼容，应用会停止发送并显示错误。</p><el-button type="primary" :loading="store.isPending('settings')" @click="saveSettings">保存设置</el-button></DataRegion></section><section v-if="store.loading.settings || store.snapshotError" class="card settings-card"><DataRegion :loading="store.loading.settings" :error="store.snapshotError" label="外观设置" @retry="store.start()" /></section><AppearanceSettings v-else /><LocalDataSettings /></template>
+      <SoftwareUpdatePage v-if="page === 'updates'" :status="softwareUpdate" :status-error="softwareUpdateError" @retry="loadSoftwareUpdate" />
       <TemplatesPage v-if="page === 'templates'" />
       <ResetCardsPage v-if="page === 'resetCards'" />
       <HistoryPage v-if="page === 'history'" />
@@ -190,3 +219,19 @@ async function saveSettings() {
     <el-drawer :model-value="!!detail" title="托管详情" size="480px" @close="detailId = null"><template v-if="detail"><h2>{{ detail.title }}</h2><InspectionPanel :task-id="detail.id" /><p><span class="phase" :class="detail.phase">{{ phaseLabel(detail) }}</span></p><dl class="detail-list"><dt>原会话</dt><dd>{{ detail.targetThreadId }}</dd><dt>托管状态</dt><dd>{{ detail.enabled ? '已开启' : '已停止' }}</dd><dt>说明</dt><dd>{{ reason(detail.reason) || '按规则观察中' }}</dd><dt>续跑次数</dt><dd>{{ detail.resumeCount }} / {{ detail.maxResumes }}</dd><dt>创建时间</dt><dd>{{ time(detail.createdAt) }}</dd><dt>最近变化</dt><dd>{{ time(detail.updatedAt) }}</dd><dt v-if="detail.phase === 'waiting_quota'">下次额度检查</dt><dd v-if="detail.phase === 'waiting_quota'">{{ time(detail.nextCheckAt) }}</dd><dt>续跑提示词</dt><dd class="prompt-content">{{ detail.prompt }}</dd><dt>已记录的真实证据</dt><dd>额度错误：{{ detail.evidence.serverLimitObserved ? '是' : '否' }}<br>阻断额度：{{ detail.evidence.serverQuotaBlockedObserved ? '是' : '否' }}<br>恢复快照：{{ detail.evidence.serverRecoveryObserved ? '是' : '否' }}<br>原会话完成回执：{{ detail.evidence.sameThreadReply ? '是' : '否' }}</dd></dl><el-button v-if="detail.slotHeld || ['sending', 'verifying', 'send_uncertain'].includes(detail.phase)" type="primary" :loading="store.busy" @click="store.command({ type: 'reconcile', id: detail.id }).then(() => detailId = null)">只核对回执，不重新发送</el-button><HistoryPage :key="detail.id" :task-id="detail.id" /><p v-if="detail.lastError" class="error-text">{{ detail.lastError }}</p></template></el-drawer>
   </div>
 </template>
+
+<style scoped>
+.software-update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--el-color-primary-light-5);
+  border-radius: var(--radius);
+  background: var(--el-color-primary-light-9);
+  font-size: var(--font-body);
+}
+</style>

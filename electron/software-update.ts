@@ -10,6 +10,7 @@ export function createSoftwareUpdater(
 ) {
   const enabled = app.isPackaged && process.platform === 'win32';
   let status: SoftwareUpdateStatus = { state: enabled ? 'idle' : 'disabled', currentVersion };
+  let startupChecked = false;
   const updater = enabled ? updaterModule.autoUpdater : null;
   const update = (next: Partial<SoftwareUpdateStatus>) => {
     status = { ...status, ...next };
@@ -34,18 +35,27 @@ export function createSoftwareUpdater(
     });
   }
 
+  async function check() {
+    if (!updater || !['idle', 'current', 'available'].includes(status.state)) return;
+    const previousState = status.state;
+    update({ state: 'checking', error: undefined });
+    try {
+      const result = await updater.checkForUpdates();
+      if (result?.isUpdateAvailable) update({ state: 'available', availableVersion: result.updateInfo.version });
+      else update({ state: 'current', availableVersion: undefined });
+    } catch {
+      update({ state: previousState === 'available' ? 'available' : 'idle', error: '检查更新失败，请检查网络后重试。' });
+    }
+  }
+
   return {
     status: () => status,
-    async check() {
-      if (!updater || !['idle', 'current', 'available'].includes(status.state)) return;
-      update({ state: 'checking', availableVersion: undefined, error: undefined });
-      try {
-        const result = await updater.checkForUpdates();
-        if (result?.isUpdateAvailable) update({ state: 'available', availableVersion: result.updateInfo.version });
-        else update({ state: 'current' });
-      } catch {
-        update({ state: 'idle', error: '检查更新失败，请检查网络后重试。' });
-      }
+    check,
+    // 启动后只检查一次，之后仅在用户主动点击时检查，不再定时轮询。
+    checkOnStartup() {
+      if (!updater || startupChecked) return;
+      startupChecked = true;
+      void check();
     },
     async download() {
       if (!updater || status.state !== 'available') return;

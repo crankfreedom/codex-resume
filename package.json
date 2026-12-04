@@ -19,8 +19,9 @@
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:renderer": "node scripts/renderer-smoke.mjs",
     "test:workflow": "node scripts/workflow-smoke.mjs",
-    "pack": "pnpm build && pnpm install:electron && electron-builder --win --x64 --dir",
-    "dist": "pnpm build && pnpm install:electron && electron-builder --win nsis --x64 --publish never",
+    "pack": "node scripts/release.ts pack",
+    "publish": "node scripts/release.ts publish",
+    "dist": "node scripts/release.ts pack",
     "install:electron": "node node_modules/electron/install.js"
   },
   "dependencies": {

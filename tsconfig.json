@@ -11,6 +11,6 @@
     "types": ["node", "electron-vite/node"],
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "electron/**/*.ts", "test/**/*.ts", "electron.vite.config.ts"],
+  "include": ["src/**/*.ts", "electron/**/*.ts", "scripts/release.ts", "test/**/*.ts", "electron.vite.config.ts"],
   "exclude": ["renderer"]
 }
